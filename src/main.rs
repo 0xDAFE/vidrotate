@@ -183,7 +183,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
 }
 
 fn print_json(video: &Path, o: &DetectionOutcome) {
-    let escaped = video.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let escaped = video
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
     println!(
         "{{\"file\":\"{}\",\"rotation\":{},\"confidence\":{:.4},\"agreement\":{:.4},\"frames_used\":{},\"tta_used\":{},\"confident\":{},\"probs\":[{:.4},{:.4},{:.4},{:.4}]}}",
         escaped,

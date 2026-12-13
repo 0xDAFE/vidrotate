@@ -120,7 +120,7 @@ pub fn detect_video_orientation(
 
         if !batch_frames.is_empty() {
             let batch_probs = run_batch_inference(model, &batch_frames, cfg.jobs)?;
-            for (frame, probs) in batch_frames.into_iter().zip(batch_probs.into_iter()) {
+            for (frame, probs) in batch_frames.into_iter().zip(batch_probs) {
                 let weight = compute_frame_weight(&frame);
                 if cfg.verbose {
                     let (cls, p) = argmax4(&probs);
@@ -161,7 +161,7 @@ pub fn detect_video_orientation(
     // If all sampled frames failed the quality gate (e.g., very dark night clip), try fallbacks
     if evaluated.is_empty() && !fallback_frames.is_empty() {
         let probs_vec = run_batch_inference(model, &fallback_frames, cfg.jobs)?;
-        for (frame, probs) in fallback_frames.into_iter().zip(probs_vec.into_iter()) {
+        for (frame, probs) in fallback_frames.into_iter().zip(probs_vec) {
             evaluated.push(EvaluatedFrame {
                 frame,
                 probs,

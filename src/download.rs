@@ -8,8 +8,7 @@ use std::path::{Path, PathBuf};
 pub const MODEL_FILENAME: &str = "orientation_model_v2_0.9882.onnx";
 pub const MODEL_URL: &str =
     "https://huggingface.co/DuarteBarbosa/deep-image-orientation-detection/resolve/main/orientation_model_v2_0.9882.onnx";
-pub const MODEL_SHA256: &str =
-    "cffe911c1dff47fbfbbd90110aaab9c07134645c460d35b3ae8832079bea91ba";
+pub const MODEL_SHA256: &str = "cffe911c1dff47fbfbbd90110aaab9c07134645c460d35b3ae8832079bea91ba";
 
 /// Determine default XDG cache path for the ONNX model.
 pub fn default_model_path() -> PathBuf {
@@ -90,7 +89,9 @@ fn download_model(dest: &Path, verbose: bool) -> Result<()> {
     let mut total: u64 = 0;
 
     loop {
-        let n = reader.read(&mut buf).context("error reading model stream")?;
+        let n = reader
+            .read(&mut buf)
+            .context("error reading model stream")?;
         if n == 0 {
             break;
         }

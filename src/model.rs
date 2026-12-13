@@ -109,7 +109,7 @@ fn rgb_to_nchw_tensor(rgb: &[u8]) -> Tensor {
     let g_bias = -IMAGENET_MEAN[1] / IMAGENET_STD[1];
     let b_bias = -IMAGENET_MEAN[2] / IMAGENET_STD[2];
 
-    for (i, px) in rgb.chunks_exact(3).enumerate() {
+    for (i, px) in rgb.as_chunks::<3>().0.iter().enumerate() {
         r_plane[i] = px[0] as f32 * r_scale + r_bias;
         g_plane[i] = px[1] as f32 * g_scale + g_bias;
         b_plane[i] = px[2] as f32 * b_scale + b_bias;
@@ -146,10 +146,7 @@ pub fn rotate_rgb_cw(src: &[u8], dst: &mut [u8], quarter_turns_cw: usize) {
 }
 
 pub fn softmax4(logits: [f32; 4]) -> [f32; 4] {
-    let max_v = logits
-        .iter()
-        .copied()
-        .fold(f32::NEG_INFINITY, f32::max);
+    let max_v = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut exps = [0.0f32; 4];
     let mut sum = 0.0f32;
     for i in 0..4 {

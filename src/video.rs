@@ -30,7 +30,9 @@ impl FrameQuality {
 
 /// Probe video duration in seconds via `ffprobe`. Returns `None` if unavailable.
 pub fn probe_duration(video_path: &Path) -> Result<Option<f64>> {
-    if let Some(dur) = ffprobe_duration_entry(video_path, &["-show_entries", "format=duration"], true)? {
+    if let Some(dur) =
+        ffprobe_duration_entry(video_path, &["-show_entries", "format=duration"], true)?
+    {
         return Ok(Some(dur));
     }
     ffprobe_duration_entry(
@@ -67,7 +69,9 @@ fn ffprobe_duration_entry(
         return Ok(None);
     }
 
-    Ok(parse_positive_duration(&String::from_utf8_lossy(&output.stdout)))
+    Ok(parse_positive_duration(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
 }
 
 fn parse_positive_duration(raw: &str) -> Option<f64> {
@@ -247,8 +251,11 @@ fn compute_frame_quality(rgb: &[u8]) -> FrameQuality {
             sum_sq += c * c;
             count += 1.0;
 
-            let lap =
-                4.0 * c - luma_at(x - 1, y) - luma_at(x + 1, y) - luma_at(x, y - 1) - luma_at(x, y + 1);
+            let lap = 4.0 * c
+                - luma_at(x - 1, y)
+                - luma_at(x + 1, y)
+                - luma_at(x, y - 1)
+                - luma_at(x, y + 1);
             lap_sum_sq += lap * lap;
             lap_count += 1.0;
         }
@@ -317,7 +324,11 @@ mod tests {
         }
         for i in 0..ts.len() {
             for j in (i + 1)..ts.len() {
-                assert!((ts[i] - ts[j]).abs() > 1e-2, "duplicate timestamp {}", ts[i]);
+                assert!(
+                    (ts[i] - ts[j]).abs() > 1e-2,
+                    "duplicate timestamp {}",
+                    ts[i]
+                );
             }
         }
     }
