@@ -1,0 +1,234 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+      - "[0-9]*"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Lint (fmt & clippy)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+  test:
+    name: Test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-24.04
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+          - name: macOS x86_64
+            os: macos-15-intel
+          - name: macOS ARM64
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            is_musl: true
+            cc_env: CC_x86_64_unknown_linux_musl
+            linker_env: CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER
+            expected_arch: x86-64
+          - name: Linux ARM64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            is_musl: true
+            cc_env: CC_aarch64_unknown_linux_musl
+            linker_env: CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER
+            expected_arch: ARM aarch64
+          - name: macOS x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            is_musl: false
+            expected_arch: x86_64
+          - name: macOS ARM64
+            os: macos-latest
+            target: aarch64-apple-darwin
+            is_musl: false
+            expected_arch: arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: build-${{ matrix.target }}
+
+      - name: Install musl-tools
+        if: matrix.is_musl
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq musl-tools
+          echo "${{ matrix.cc_env }}=musl-gcc" >> "$GITHUB_ENV"
+          echo "${{ matrix.linker_env }}=musl-gcc" >> "$GITHUB_ENV"
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Verify binary linkage and smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/vidrotate"
+          ls -lh "$BIN"
+          INFO="$(file "$BIN")"
+          echo "$INFO"
+          echo "$INFO" | grep -q "${{ matrix.expected_arch }}"
+
+          if [[ "${{ matrix.is_musl }}" == "true" ]]; then
+            echo "$INFO" | grep -Eq "statically linked|static-pie linked"
+          else
+            otool -L "$BIN"
+            # Ensure no non-system dynamic libraries are linked
+            NON_SYS="$(otool -L "$BIN" | tail -n +2 | awk '{print $1}' | grep -Ev '^(/usr/lib/|/System/Library/)' || true)"
+            if [[ -n "$NON_SYS" ]]; then
+              echo "Unexpected non-system dynamic dependencies:" >&2
+              echo "$NON_SYS" >&2
+              exit 1
+            fi
+          fi
+
+          "$BIN" --version
+          "$BIN" --help >/dev/null
+
+      - name: Package release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="dist/vidrotate-${{ matrix.target }}"
+          ARCHIVE="dist/vidrotate-${{ matrix.target }}.tar.gz"
+          mkdir -p "$STAGE"
+          cp "target/${{ matrix.target }}/release/vidrotate" "$STAGE/vidrotate"
+          cp README.md "$STAGE/README.md"
+          tar -C dist -czf "$ARCHIVE" "vidrotate-${{ matrix.target }}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256")
+          else
+            (cd dist && shasum -a 256 "$(basename "$ARCHIVE")" > "$(basename "$ARCHIVE").sha256")
+          fi
+          rm -rf "$STAGE"
+          ls -lh dist/
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vidrotate-${{ matrix.target }}
+          path: |
+            dist/vidrotate-${{ matrix.target }}.tar.gz
+            dist/vidrotate-${{ matrix.target }}.tar.gz.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [lint, test, build]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag is on main branch
+        id: check_main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          TAG_COMMIT="$(git rev-parse "${GITHUB_SHA}^{commit}")"
+          if git merge-base --is-ancestor "$TAG_COMMIT" refs/remotes/origin/main; then
+            echo "on_main=true" >> "$GITHUB_OUTPUT"
+            echo "Tag ${GITHUB_REF_NAME} (${TAG_COMMIT}) is on main."
+          else
+            echo "on_main=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Tag ${GITHUB_REF_NAME} (${TAG_COMMIT}) is not an ancestor of main; skipping release publication."
+          fi
+
+      - name: Download all platform artifacts
+        if: steps.check_main.outputs.on_main == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate combined checksums
+        if: steps.check_main.outputs.on_main == 'true'
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum vidrotate-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create and publish GitHub Release
+        if: steps.check_main.outputs.on_main == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          PRERELEASE_FLAG=()
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "$TAG" \
+              --verify-tag \
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}"
+          fi
