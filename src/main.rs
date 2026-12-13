@@ -46,8 +46,8 @@ struct Cli {
     #[arg(long, default_value_t = 25)]
     max_frames: usize,
 
-    /// Minimum pooled probability required for a confident result (model uses 0.1 label smoothing, ceiling ~0.925)
-    #[arg(short, long, default_value_t = 0.80)]
+    /// Minimum pooled probability required for a confident result (model uses 0.1 label smoothing, ceiling ~0.925; 4/5 confident frames yield ~0.745)
+    #[arg(short, long, default_value_t = 0.70)]
     confidence: f32,
 
     /// Minimum fraction of sampled frames that must agree on the winning orientation

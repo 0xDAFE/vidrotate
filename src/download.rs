@@ -12,21 +12,21 @@ pub const MODEL_SHA256: &str =
     "cffe911c1dff47fbfbbd90110aaab9c07134645c460d35b3ae8832079bea91ba";
 
 /// Determine default XDG cache path for the ONNX model.
-pub fn default_model_path() -> Result<PathBuf> {
+pub fn default_model_path() -> PathBuf {
     if let Ok(xdg) = env::var("XDG_CACHE_HOME") {
         if !xdg.is_empty() {
-            return Ok(PathBuf::from(xdg).join("vidrotate").join(MODEL_FILENAME));
+            return PathBuf::from(xdg).join("vidrotate").join(MODEL_FILENAME);
         }
     }
     if let Ok(home) = env::var("HOME") {
         if !home.is_empty() {
-            return Ok(PathBuf::from(home)
+            return PathBuf::from(home)
                 .join(".cache")
                 .join("vidrotate")
-                .join(MODEL_FILENAME));
+                .join(MODEL_FILENAME);
         }
     }
-    Ok(PathBuf::from(MODEL_FILENAME))
+    PathBuf::from(MODEL_FILENAME)
 }
 
 /// Resolve the ONNX model path, downloading from HuggingFace if missing and allowed.
@@ -48,7 +48,7 @@ pub fn resolve_model_path(
         return Ok(local);
     }
 
-    let cache_path = default_model_path()?;
+    let cache_path = default_model_path();
     if cache_path.exists() {
         return Ok(cache_path);
     }

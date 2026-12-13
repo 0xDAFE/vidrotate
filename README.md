@@ -140,7 +140,7 @@ vidrotate --force clip.mp4
 | `--no-download` | `false` | Fail instead of auto-downloading the ONNX model if missing |
 | `--initial-frames <N>` | `5` | Initial keyframes sampled before checking early-stop criteria |
 | `--max-frames <N>` | `25` | Maximum frames sampled on uncertain videos |
-| `-c, --confidence <FLOAT>` | `0.80` | Minimum pooled probability (`0.0`–`1.0`); the upstream model uses `0.1` label smoothing, so peak softmax probability is ~`0.925` |
+| `-c, --confidence <FLOAT>` | `0.70` | Minimum pooled probability (`0.0`–`1.0`); the upstream model uses `0.1` label smoothing (ceiling ~`0.925`, so 4/5 confident frames yield ~`0.745`) |
 | `--agreement <FLOAT>` | `0.80` | Minimum fraction of sampled frames agreeing on the winning angle |
 | `-j, --jobs <N>` | `min(cores, 4)` | Parallel inference worker threads (use `-j 1` for lowest RAM) |
 | `--no-tta` | `false` | Disable 4-way Test-Time Augmentation fallback on uncertain clips |
@@ -157,3 +157,19 @@ vidrotate --force clip.mp4
 | `0` | Confident orientation detected for all input videos |
 | `1` | Runtime or usage error (missing file, `ffmpeg`/`ffprobe` error, model load failure) |
 | `2` | One or more videos had ambiguous / low-confidence orientation (omitted from non-JSON `stdout` unless `--force` is set) |
+
+---
+
+## Validation
+
+Run unit tests offline:
+
+```bash
+cargo test
+```
+
+Run the end-to-end validation suite (downloads public-domain clips into a temporary directory outside the repository, tests all 4 rotations + ambiguous edge cases + `exiftool` round-trip, and cleans up on exit):
+
+```bash
+./scripts/validate.sh
+```

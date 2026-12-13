@@ -46,9 +46,9 @@ pub fn detect_video_orientation(
         );
     }
 
-    // Oversample candidate timestamps so we still hit max_frames if some frames are dark/flat
+    // Oversample candidate timestamps so we still hit max_frames if some frames are dark/blurry/flat
     let candidate_cap = (cfg.max_frames * 3).max(15);
-    let candidates = generate_candidate_timestamps(duration, candidate_cap);
+    let candidates = generate_candidate_timestamps(duration, cfg.initial_frames, candidate_cap);
 
     let mut evaluated: Vec<EvaluatedFrame> = Vec::with_capacity(cfg.max_frames);
     let mut fallback_frames: Vec<SampledFrame> = Vec::new();
@@ -105,8 +105,8 @@ pub fn detect_video_orientation(
             if !frame.quality.is_usable() {
                 if cfg.verbose {
                     eprintln!(
-                        "vidrotate:   t={:6.2}s skipped (low quality: luma={:.1}, std={:.1})",
-                        ts, frame.quality.mean_luma, frame.quality.std_luma
+                        "vidrotate:   t={:6.2}s skipped (low quality: luma={:.1}, std={:.1}, sharp={:.1})",
+                        ts, frame.quality.mean_luma, frame.quality.std_luma, frame.quality.sharpness
                     );
                 }
                 if fallback_frames.len() < cfg.initial_frames {
@@ -148,7 +148,7 @@ pub fn detect_video_orientation(
             break;
         }
 
-        let summary = aggregate(&evaluated, cfg.confidence_threshold, cfg.agreement_threshold);
+        let summary = aggregate(&evaluated, cfg);
         if summary.confident {
             return Ok(summary);
         }
@@ -177,7 +177,7 @@ pub fn detect_video_orientation(
         );
     }
 
-    let mut summary = aggregate(&evaluated, cfg.confidence_threshold, cfg.agreement_threshold);
+    let mut summary = aggregate(&evaluated, cfg);
 
     // Escalation: if still below threshold, apply 4-way TTA on top 3 sharpest frames
     if !summary.confident && cfg.enable_tta {
@@ -219,7 +219,7 @@ pub fn detect_video_orientation(
             evaluated[idx].weight *= 1.5;
         }
 
-        summary = aggregate(&evaluated, cfg.confidence_threshold, cfg.agreement_threshold);
+        summary = aggregate(&evaluated, cfg);
         summary.tta_used = true;
     }
 
@@ -305,11 +305,7 @@ fn compute_frame_weight(frame: &SampledFrame) -> f32 {
     0.5 + norm
 }
 
-fn aggregate(
-    evaluated: &[EvaluatedFrame],
-    confidence_threshold: f32,
-    agreement_threshold: f32,
-) -> DetectionOutcome {
+fn aggregate(evaluated: &[EvaluatedFrame], cfg: &DetectorConfig) -> DetectionOutcome {
     let mut weighted_probs = [0.0f32; 4];
     let mut weight_sum = 0.0f32;
 
@@ -333,7 +329,7 @@ fn aggregate(
         .count();
     let agreement = agreeing as f32 / evaluated.len() as f32;
 
-    let confident = best_prob >= confidence_threshold && agreement >= agreement_threshold;
+    let confident = best_prob >= cfg.confidence_threshold && agreement >= cfg.agreement_threshold;
 
     DetectionOutcome {
         rotation_degrees: CLASS_TO_CW_DEGREES[best_cls],
