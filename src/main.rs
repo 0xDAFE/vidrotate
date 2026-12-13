@@ -8,7 +8,7 @@ use anyhow::Result;
 use clap::Parser;
 use detector::{detect_video_orientation, DetectionOutcome, DetectorConfig};
 use download::resolve_model_path;
-use metadata::{probe_existing_metadata, ExistingMetadata, MetadataSource};
+use metadata::{probe_existing_metadata, ExistingMetadata};
 use model::OrientationModel;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -141,29 +141,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
         let existing = probe_existing_metadata(video)?;
 
         if cli.verbose {
-            match &existing.source {
-                MetadataSource::None => {
-                    eprintln!(
-                        "vidrotate: {} existing metadata: none (0°)",
-                        video.display()
-                    );
-                }
-                MetadataSource::Container => {
-                    eprintln!(
-                        "vidrotate: {} existing metadata: {}° (container)",
-                        video.display(),
-                        existing.rotation_degrees
-                    );
-                }
-                MetadataSource::SidecarXmp(p) => {
-                    eprintln!(
-                        "vidrotate: {} existing metadata: {}° (xmp: {})",
-                        video.display(),
-                        existing.rotation_degrees,
-                        p.display()
-                    );
-                }
-            }
+            eprintln!(
+                "vidrotate: {} existing metadata: {}",
+                video.display(),
+                existing
+            );
         }
 
         let (outcome, skipped_inference) = if cli.trust_metadata && existing.has_explicit_metadata()
@@ -197,6 +179,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             );
         }
 
+        if cli.json {
+            print_json(video, &outcome, &existing, needs_change, skipped_inference);
+        }
+
         if !outcome.confident && !cli.force {
             any_ambiguous = true;
             eprintln!(
@@ -208,9 +194,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 outcome.agreement * 100.0,
                 outcome.frames_used
             );
-            if cli.json {
-                print_json(video, &outcome, &existing, needs_change, skipped_inference);
-            }
             continue;
         }
 
@@ -218,18 +201,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             if !multi {
                 single_unchanged = true;
             }
-            if cli.json {
-                print_json(video, &outcome, &existing, needs_change, skipped_inference);
-            }
             continue;
         }
 
-        if cli.json {
-            print_json(video, &outcome, &existing, needs_change, skipped_inference);
-        } else if multi {
-            println!("{}\t{}", outcome.rotation_degrees, video.display());
-        } else {
-            println!("{}", outcome.rotation_degrees);
+        if !cli.json {
+            if multi {
+                println!("{}\t{}", outcome.rotation_degrees, video.display());
+            } else {
+                println!("{}", outcome.rotation_degrees);
+            }
         }
     }
 

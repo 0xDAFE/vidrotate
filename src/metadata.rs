@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -32,6 +33,18 @@ impl ExistingMetadata {
     /// orientation tag, or a non-zero embedded container display rotation).
     pub fn has_explicit_metadata(&self) -> bool {
         !matches!(self.source, MetadataSource::None)
+    }
+}
+
+impl fmt::Display for ExistingMetadata {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.source {
+            MetadataSource::None => write!(f, "none (0°)"),
+            MetadataSource::Container => write!(f, "{}° (container)", self.rotation_degrees),
+            MetadataSource::SidecarXmp(p) => {
+                write!(f, "{}° (xmp: {})", self.rotation_degrees, p.display())
+            }
+        }
     }
 }
 
@@ -69,14 +82,14 @@ fn probe_container_rotation(video_path: &Path) -> Result<Option<u16>> {
     //    FFmpeg reports display-matrix rotation in counter-clockwise degrees
     //    (e.g. -90 == 90° CW, -180 == 180°, +90 == 270° CW).
     if let Some(raw) = ffprobe_video_field(video_path, "stream_side_data=rotation")? {
-        if let Some(deg) = parse_ccw_degrees_to_cw_nonzero(&raw) {
+        if let Some(deg) = parse_cw_degrees(&raw, true).filter(|&d| d != 0) {
             return Ok(Some(deg));
         }
     }
 
     // 2. Legacy stream `rotate` tag (reported in clockwise degrees).
     if let Some(raw) = ffprobe_video_field(video_path, "stream_tags=rotate")? {
-        if let Some(deg) = parse_cw_degrees_nonzero(&raw) {
+        if let Some(deg) = parse_cw_degrees(&raw, false).filter(|&d| d != 0) {
             return Ok(Some(deg));
         }
     }
@@ -116,28 +129,17 @@ fn ffprobe_video_field(video_path: &Path, entry: &str) -> Result<Option<String>>
     Ok(None)
 }
 
-/// Convert FFmpeg display-matrix CCW degrees (e.g. -90 -> 90 CW, 90 -> 270 CW) to {90, 180, 270}.
-fn parse_ccw_degrees_to_cw_nonzero(raw: &str) -> Option<u16> {
+/// Parse a numeric degree string and snap to `{0, 90, 180, 270}` clockwise.
+/// Set `invert_sign = true` for counter-clockwise inputs such as FFmpeg's `displaymatrix`.
+fn parse_cw_degrees(raw: &str, invert_sign: bool) -> Option<u16> {
     let val: f64 = raw.trim().parse().ok()?;
     if !val.is_finite() {
         return None;
     }
-    let snapped = ((-val / 90.0).round() as i32 * 90).rem_euclid(360) as u16;
+    let directed = if invert_sign { -val } else { val };
+    let snapped = ((directed / 90.0).round() as i32 * 90).rem_euclid(360) as u16;
     match snapped {
-        90 | 180 | 270 => Some(snapped),
-        _ => None,
-    }
-}
-
-/// Convert CW degrees (e.g. 90, 180, 270, -90 -> 270) to {90, 180, 270}.
-fn parse_cw_degrees_nonzero(raw: &str) -> Option<u16> {
-    let val: f64 = raw.trim().parse().ok()?;
-    if !val.is_finite() {
-        return None;
-    }
-    let snapped = ((val / 90.0).round() as i32 * 90).rem_euclid(360) as u16;
-    match snapped {
-        90 | 180 | 270 => Some(snapped),
+        0 | 90 | 180 | 270 => Some(snapped),
         _ => None,
     }
 }
@@ -182,21 +184,20 @@ fn read_sidecar_xmp_rotation(video_path: &Path) -> Option<(u16, PathBuf)> {
 ///
 /// Supports standard EXIF/TIFF orientation tags (`tiff:Orientation`, `exif:Orientation`) in both
 /// element (`<tiff:Orientation>6</tiff:Orientation>`) and attribute (`tiff:Orientation="6"`) forms,
-/// as well as explicit degree rotation tags (`Rotation="90"`, `<...:Rotation>90</...:Rotation>`).
+/// as well as explicit degree rotation tags under any XML namespace (`<...:Rotation>90</...:Rotation>`
+/// or `...:Rotation="90"`).
 pub fn parse_xmp_orientation(xml: &str) -> Option<u16> {
     for tag in ["tiff:Orientation", "exif:Orientation"] {
-        if let Some(raw) = extract_xml_value(xml, tag) {
+        if let Some(raw) = extract_xml_value(xml, tag, false) {
             if let Some(deg) = exif_orientation_to_cw_degrees(&raw) {
                 return Some(deg);
             }
         }
     }
 
-    for tag in ["QuickTime:Rotation", "xmp:Rotation", "Rotation"] {
-        if let Some(raw) = extract_xml_value(xml, tag) {
-            if let Some(deg) = parse_cw_degrees_any(&raw) {
-                return Some(deg);
-            }
+    if let Some(raw) = extract_xml_value(xml, "Rotation", true) {
+        if let Some(deg) = parse_cw_degrees(&raw, false) {
+            return Some(deg);
         }
     }
 
@@ -214,38 +215,81 @@ fn exif_orientation_to_cw_degrees(raw: &str) -> Option<u16> {
     }
 }
 
-fn parse_cw_degrees_any(raw: &str) -> Option<u16> {
-    let val: f64 = raw.trim().parse().ok()?;
-    if !val.is_finite() {
+fn is_xml_prefix_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')
+}
+
+/// Walk backwards from `name_start` to capture an optional `prefix:` XML namespace.
+/// Returns `(full_name_start, prefix_is_valid)` where the character immediately before
+/// `full_name_start` must satisfy `is_boundary`.
+fn find_qualified_name_start(
+    xml: &str,
+    name_start: usize,
+    allow_any_namespace: bool,
+    is_boundary: impl Fn(char) -> bool,
+) -> Option<usize> {
+    let prev = xml[..name_start].chars().next_back();
+    if prev.is_none_or(&is_boundary) {
+        return Some(name_start);
+    }
+
+    if !allow_any_namespace || prev != Some(':') {
         return None;
     }
-    let snapped = ((val / 90.0).round() as i32 * 90).rem_euclid(360) as u16;
-    match snapped {
-        0 | 90 | 180 | 270 => Some(snapped),
-        _ => None,
+
+    let colon_pos = name_start - 1;
+    let mut prefix_start = colon_pos;
+    for (idx, ch) in xml[..colon_pos].char_indices().rev() {
+        if is_xml_prefix_char(ch) {
+            prefix_start = idx;
+        } else {
+            break;
+        }
+    }
+
+    if prefix_start == colon_pos {
+        return None;
+    }
+
+    if xml[..prefix_start]
+        .chars()
+        .next_back()
+        .is_none_or(is_boundary)
+    {
+        Some(prefix_start)
+    } else {
+        None
     }
 }
 
 /// Lightweight, dependency-free extractor for an XML tag's text content or attribute value.
-fn extract_xml_value(xml: &str, name: &str) -> Option<String> {
-    // 1. Element form: <name ...>VALUE</name>
-    let open_prefix = format!("<{name}");
-    let close_tag = format!("</{name}>");
+/// When `allow_any_namespace` is true, matches both bare `name` and `<prefix>:<name>` for any
+/// valid XML namespace prefix.
+fn extract_xml_value(xml: &str, name: &str, allow_any_namespace: bool) -> Option<String> {
+    // 1. Element form: <[prefix:]name ...>VALUE</[prefix:]name>
     let mut search_from = 0usize;
-    while let Some(rel) = xml[search_from..].find(&open_prefix) {
-        let start = search_from + rel;
-        let after_name = start + open_prefix.len();
+    while let Some(rel) = xml[search_from..].find(name) {
+        let name_start = search_from + rel;
+        let after_name = name_start + name.len();
         let next_ch = xml[after_name..].chars().next();
         if matches!(
             next_ch,
             Some('>') | Some(' ') | Some('\t') | Some('\n') | Some('\r')
         ) {
-            if let Some(gt_rel) = xml[after_name..].find('>') {
-                let body_start = after_name + gt_rel + 1;
-                if let Some(end_rel) = xml[body_start..].find(&close_tag) {
-                    let val = xml[body_start..body_start + end_rel].trim();
-                    if !val.is_empty() {
-                        return Some(val.to_string());
+            if let Some(full_start) =
+                find_qualified_name_start(xml, name_start, allow_any_namespace, |c| c == '<')
+            {
+                if full_start > 0 && xml.as_bytes()[full_start - 1] == b'<' {
+                    let full_name = &xml[full_start..after_name];
+                    let close_tag = format!("</{full_name}>");
+                    if let Some(gt_rel) = xml[after_name..].find('>') {
+                        let body_start = after_name + gt_rel + 1;
+                        if let Some(end_rel) = xml[body_start..].find(&close_tag) {
+                            let val = xml[body_start..body_start + end_rel].trim();
+                            if !val.is_empty() {
+                                return Some(val.to_string());
+                            }
+                        }
                     }
                 }
             }
@@ -253,18 +297,17 @@ fn extract_xml_value(xml: &str, name: &str) -> Option<String> {
         search_from = after_name;
     }
 
-    // 2. Attribute form: name="VALUE" or name='VALUE' (must be preceded by whitespace or '<')
+    // 2. Attribute form: [prefix:]name="VALUE" or [prefix:]name='VALUE'
     let mut attr_search = 0usize;
     while let Some(rel) = xml[attr_search..].find(name) {
-        let pos = attr_search + rel;
-        let preceded_ok = pos == 0
-            || xml[..pos]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_whitespace() || c == '<');
-        let after = pos + name.len();
-        if preceded_ok {
-            let rest = xml[after..].trim_start();
+        let name_start = attr_search + rel;
+        let after_name = name_start + name.len();
+        if find_qualified_name_start(xml, name_start, allow_any_namespace, |c| {
+            c.is_whitespace() || c == '<'
+        })
+        .is_some()
+        {
+            let rest = xml[after_name..].trim_start();
             if let Some(after_eq) = rest.strip_prefix('=') {
                 let val_rest = after_eq.trim_start();
                 if let Some(quote) = val_rest.chars().next().filter(|&c| c == '"' || c == '\'') {
@@ -278,7 +321,7 @@ fn extract_xml_value(xml: &str, name: &str) -> Option<String> {
                 }
             }
         }
-        attr_search = after;
+        attr_search = after_name;
     }
 
     None
@@ -290,12 +333,15 @@ mod tests {
 
     #[test]
     fn test_ffprobe_ccw_to_cw_conversion() {
-        assert_eq!(parse_ccw_degrees_to_cw_nonzero("-90"), Some(90));
-        assert_eq!(parse_ccw_degrees_to_cw_nonzero("-180"), Some(180));
-        assert_eq!(parse_ccw_degrees_to_cw_nonzero("180"), Some(180));
-        assert_eq!(parse_ccw_degrees_to_cw_nonzero("90"), Some(270));
-        assert_eq!(parse_ccw_degrees_to_cw_nonzero("0"), None);
-        assert_eq!(parse_ccw_degrees_to_cw_nonzero("-0"), None);
+        assert_eq!(parse_cw_degrees("-90", true).filter(|&d| d != 0), Some(90));
+        assert_eq!(
+            parse_cw_degrees("-180", true).filter(|&d| d != 0),
+            Some(180)
+        );
+        assert_eq!(parse_cw_degrees("180", true).filter(|&d| d != 0), Some(180));
+        assert_eq!(parse_cw_degrees("90", true).filter(|&d| d != 0), Some(270));
+        assert_eq!(parse_cw_degrees("0", true).filter(|&d| d != 0), None);
+        assert_eq!(parse_cw_degrees("-0", true).filter(|&d| d != 0), None);
     }
 
     #[test]
@@ -324,9 +370,19 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_xmp_rotation_fallback_and_none() {
-        let xmp = r#"<rdf:Description QuickTime:Rotation="270" />"#;
-        assert_eq!(parse_xmp_orientation(xmp), Some(270));
+    fn test_parse_xmp_rotation_any_namespace_and_none() {
+        let xmp_qt = r#"<rdf:Description QuickTime:Rotation="270" />"#;
+        assert_eq!(parse_xmp_orientation(xmp_qt), Some(270));
+
+        let xmp_dm_elem =
+            r#"<rdf:Description><xmpDM:Rotation>90</xmpDM:Rotation></rdf:Description>"#;
+        assert_eq!(parse_xmp_orientation(xmp_dm_elem), Some(90));
+
+        let xmp_dm_attr = r#"<rdf:Description xmpDM:Rotation="180" />"#;
+        assert_eq!(parse_xmp_orientation(xmp_dm_attr), Some(180));
+
+        let xmp_bare = r#"<Rotation>90</Rotation>"#;
+        assert_eq!(parse_xmp_orientation(xmp_bare), Some(90));
 
         let empty = r#"<rdf:Description xmp:CreatorTool="Camera" />"#;
         assert_eq!(parse_xmp_orientation(empty), None);

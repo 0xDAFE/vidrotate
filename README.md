@@ -109,7 +109,7 @@ done
 
 > **Tips:**
 > - Use `--trust-metadata` on mixed folders (e.g., iPhone `.MOV`s + untagged camera `.MP4`s) to skip visual ONNX inference on files that already have non-zero container rotation or a sidecar `.xmp` orientation tag (~10 ms via `ffprobe`, without even loading the model if all files are tagged).
-> - Use `--all` if you want the absolute angle printed even for already-correct files. When piping `--all` directly to `exiftool`, add `-if "not defined \$Rotation or \$Rotation != $rot"` to avoid rewriting unchanged files.
+> - Use `--all` if you want the absolute angle printed even for already-correct files. When piping `--all` directly to `exiftool`, add `-if "(\$Rotation // 0) != $rot"` to avoid rewriting unchanged files.
 > - Ambiguous clips (e.g., top-down shots or videos rotated mid-recording) are omitted from non-JSON `stdout`, logged to `stderr`, and exit with code `2`.
 
 ### Diagnostics & JSON Output
