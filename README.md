@@ -78,43 +78,49 @@ Model lookup order:
 
 ## Usage
 
+`vidrotate` is **metadata-aware** by default: it inspects embedded container rotation (`displaymatrix` / `rotate` via `ffprobe`) and sidecar `.xmp` files (`<video>.xmp` / `<stem>.xmp`, supporting `tiff:Orientation`, `exif:Orientation`, and `Rotation`), then visually verifies the raw frames and compares the required absolute `exiftool -Rotation` angle against the file's existing metadata.
+
+If a video is already correctly oriented (including upright `0°` clips and properly tagged vertical iPhone `.MOV` files), `vidrotate` suppresses `stdout` by default so downstream `exiftool` commands never rewrite unchanged files.
+
 ### Single Video
 
-For a single file, `vidrotate` prints only the clockwise rotation angle (`0`, `90`, `180`, or `270`) to `stdout` so it composes directly in shell pipelines:
+For a single file needing rotation, `vidrotate` prints only the absolute clockwise target angle (`0`, `90`, `180`, or `270`) to `stdout` and exits `0`. If the file is already correctly oriented, it prints nothing and exits `3`:
 
 ```bash
-# Print required clockwise rotation
+# Print target clockwise rotation (exits 3 with empty stdout if already upright)
 vidrotate clip.mp4
 # 90
 
-# Losslessly tag orientation metadata with exiftool (skips automatically if ambiguous)
-if rot=$(vidrotate clip.mp4) && [ "$rot" != "0" ]; then
+# Losslessly tag orientation metadata with exiftool (skips automatically if unchanged or ambiguous)
+if rot=$(vidrotate clip.mp4); then
   exiftool -Rotation="$rot" -overwrite_original clip.mp4
 fi
 ```
 
 ### Batch Processing a Directory
 
-Passing multiple files loads the ONNX model **once** and prints tab-separated `<degrees>\t<path>` lines to `stdout` (significantly faster than invoking `vidrotate` in a loop):
+Passing multiple files loads the ONNX model **once** and prints tab-separated `<degrees>\t<path>` lines **only for files that need updating** (omitting already-correct files and exiting `0` so pipelines with `set -o pipefail` succeed cleanly):
 
 ```bash
-vidrotate *.mp4 | while IFS=$'\t' read -r rot file; do
-  [ "$rot" = "0" ] && continue
+vidrotate *.mp4 *.mov | while IFS=$'\t' read -r rot file; do
   exiftool -Rotation="$rot" -overwrite_original "$file"
 done
 ```
 
-> **Tip:** Ambiguous clips (e.g., top-down shots or videos rotated mid-recording) are omitted from `stdout`, logged to `stderr`, and cause `vidrotate` to exit with code `2` so batch pipelines never silently mis-tag uncertain files.
+> **Tips:**
+> - Use `--trust-metadata` on mixed folders (e.g., iPhone `.MOV`s + untagged camera `.MP4`s) to skip visual ONNX inference on files that already have non-zero container rotation or a sidecar `.xmp` orientation tag (~10 ms via `ffprobe`, without even loading the model if all files are tagged).
+> - Use `--all` if you want the absolute angle printed even for already-correct files. When piping `--all` directly to `exiftool`, add `-if "(\$Rotation // 0) != $rot"` to avoid rewriting unchanged files.
+> - Ambiguous clips (e.g., top-down shots or videos rotated mid-recording) are omitted from non-JSON `stdout`, logged to `stderr`, and exit with code `2`.
 
 ### Diagnostics & JSON Output
 
 ```bash
-# Verbose per-frame probabilities, sharpness, and timing on stderr
+# Verbose per-frame probabilities, existing metadata, sharpness, and timing on stderr
 vidrotate -v clip.mp4
 
-# Structured JSON output for scripting
+# Structured JSON output (always emitted per video, including existing_rotation and needs_change)
 vidrotate --json clip.mp4
-# {"file":"clip.mp4","rotation":90,"confidence":0.9261,"agreement":1.0000,"frames_used":5,"tta_used":false,"confident":true,"probs":[0.0241,0.9261,0.0252,0.0246]}
+# {"file":"clip.mp4","rotation":90,"existing_rotation":0,"metadata_source":"none","needs_change":true,"skipped_inference":false,"confidence":0.9261,"agreement":1.0000,"frames_used":5,"tta_used":false,"confident":true,"probs":[0.0241,0.9261,0.0252,0.0246]}
 ```
 
 ### Tuning Speed, Memory, and Thresholds
@@ -138,6 +144,8 @@ vidrotate --force clip.mp4
 | :--- | :--- | :--- |
 | `-m, --model <PATH>` | Cache path | Path to ONNX model (also reads `VIDROTATE_MODEL`) |
 | `--no-download` | `false` | Fail instead of auto-downloading the ONNX model if missing |
+| `-a, --all` | `false` | Print rotation for all confident videos, including already-correct ones |
+| `--trust-metadata` | `false` | Skip visual ONNX inference for videos with explicit rotation metadata (non-zero container rotation or sidecar `.xmp` orientation) |
 | `--initial-frames <N>` | `5` | Initial keyframes sampled before checking early-stop criteria |
 | `--max-frames <N>` | `25` | Maximum frames sampled on uncertain videos |
 | `-c, --confidence <FLOAT>` | `0.70` | Minimum pooled probability (`0.0`–`1.0`); the upstream model uses `0.1` label smoothing (ceiling ~`0.925`, so 4/5 confident frames yield ~`0.745`) |
@@ -154,9 +162,10 @@ vidrotate --force clip.mp4
 
 | Code | Meaning |
 | :--- | :--- |
-| `0` | Confident orientation detected for all input videos |
+| `0` | Confident orientation detected (and change needed in single-file mode, or batch run completed with no errors/ambiguities) |
 | `1` | Runtime or usage error (missing file, `ffmpeg`/`ffprobe` error, model load failure) |
 | `2` | One or more videos had ambiguous / low-confidence orientation (omitted from non-JSON `stdout` unless `--force` is set) |
+| `3` | Single-file mode only: video is already correctly oriented (`detected == existing`, omitted from non-JSON `stdout` unless `--all` is set) |
 
 ---
 

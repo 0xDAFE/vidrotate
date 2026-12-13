@@ -1,6 +1,6 @@
 [package]
 name = "vidrotate"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Fast, lightweight UNIX CLI tool to detect video orientation (0, 90, 180, 270) using ONNX inference"
 license = "MIT"
